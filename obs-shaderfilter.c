@@ -3118,7 +3118,12 @@ static void shader_filter_tick(void *data, float seconds)
 		base_width = obs_source_get_base_width(target);
 		base_height = obs_source_get_base_height(target);
 		if (base_width == 0 || base_height == 0) {
-			obs_source_skip_video_filter(filter->context);
+			/* video_tick runs before OBS enters the graphics context.
+			 * Skipping a filter actually renders its target; never do
+			 * that here, even if the filter is disabled. */
+			filter->output_rendered = false;
+			filter->input_rendered = false;
+			filter->last_render_f = -1.0f;
 			return;
 		}
 		filter->total_width = filter->expand_left + base_width + filter->expand_right;
@@ -3685,6 +3690,12 @@ static void shader_filter_render(void *data, gs_effect_t *effect)
 	UNUSED_PARAMETER(effect);
 
 	struct shader_filter_data *filter = data;
+
+	/* An unavailable input cannot supply a frame. Do not draw stale
+	 * texrenders from a previous size while waiting for the next tick. */
+	obs_source_t *target = obs_filter_get_target(filter->context);
+	if (!target || !obs_source_get_base_width(target) || !obs_source_get_base_height(target))
+		return;
 
 	float f = 0.0f;
 	obs_source_t *filter_to = NULL;

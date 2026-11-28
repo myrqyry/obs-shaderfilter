@@ -18,7 +18,7 @@ rather than replacing the original shader language.
 | Editing | File-first workflow, raw text toggle, debounced recompilation on the next video tick, and manual reload. |
 | Properties | Organized source, parameter and filter-padding groups; texture source/scene selection and expanded parameter metadata handling. |
 | Error handling | Compile/load error reporting, missing-file callbacks, guarded include processing and converter bounds fixes. |
-| Runtime | Audio-state locking, string/buffer lifetime fixes, bounded meter values and color-format-aware render targets. |
+| Runtime | Audio-state locking, string/buffer lifetime fixes, bounded meter values, color-format-aware render targets and safe handling of zero-size input targets. |
 | OBS compatibility | Runtime selection of legacy and OBS 33 image APIs, stable-version build gates, and modern/legacy Linux install locations. |
 | Authoring helpers | Reusable GLSL-style math, noise, color, Oklab, animation, blur and printmaking helpers in [data/stdlib](data/stdlib/README.md). |
 
@@ -101,6 +101,8 @@ effect-suite qualification is claimed after the attribution cleanup.
 ```sh
 python3 scripts/test-obs33-readiness.py
 ```
+
+The zero-size input regression was reproduced in isolated native OBS: the old tick path attempted 24 invalid draws, and the corrected path attempted none while retaining the recovery draw. A disposable OBS32 startup probe survived without graphics-context warnings. See [the fork claim audit](docs/FORK_CLAIMS_AUDIT.md) for boundaries; the latest hosted results predate this source checkpoint, so do not treat them as qualification of the current fork.
 
 Known limitations: the include loader can skip a repeated non-circular include;
 the GLSL converter cannot translate arbitrary shaders or function-like macros;

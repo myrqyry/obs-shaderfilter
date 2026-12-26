@@ -3,6 +3,7 @@
 #include <obs/obs.h>
 #include <obs/graphics/graphics.h>
 #include <obs/graphics/vec2.h>
+#include <obs/graphics/vec4.h>
 #include <obs/util/bmem.h>
 #include <algorithm>
 #include <cmath>
@@ -33,7 +34,7 @@ Frame sample(bool partialAlpha=false) {
 }
 
 Frame render(gs_effect_t* effect,gs_texture_t* source,const char* uniform,float value,
-             const std::vector<std::pair<std::string,float>>& presets={}) {
+             const std::vector<std::pair<std::string,float>>& presets={}, bool windFixture=false) {
     Frame pixels;
     gs_set_cull_mode(GS_NEITHER);
     gs_texrender_t* target=gs_texrender_create(GS_RGBA,GS_ZS_NONE);
@@ -54,6 +55,16 @@ Frame render(gs_effect_t* effect,gs_texture_t* source,const char* uniform,float 
         if(auto* p=gs_effect_get_param_by_name(effect,"uv_pixel_interval"))gs_effect_set_vec2(p,&interval);
         if(auto* p=gs_effect_get_param_by_name(effect,"uv_scale"))gs_effect_set_vec2(p,&one);
         if(auto* p=gs_effect_get_param_by_name(effect,"uv_offset"))gs_effect_set_vec2(p,&zero);
+        if(windFixture) {
+            struct vec4 white;
+            vec4_set(&white,1.f,1.f,1.f,1.f);
+            if(auto* p=gs_effect_get_param_by_name(effect,"Wind_Tint"))gs_effect_set_vec4(p,&white);
+            struct vec4 clear;
+            vec4_zero(&clear);
+            gs_clear(GS_CLEAR_COLOR,&clear,0.f,0);
+            gs_blend_state_push();
+            gs_enable_blending(false);
+        }
         auto* param=gs_effect_get_param_by_name(effect,uniform);
         if(param) {
             struct gs_effect_param_info info={};
@@ -72,6 +83,7 @@ Frame render(gs_effect_t* effect,gs_texture_t* source,const char* uniform,float 
             }
         }
         while(gs_effect_loop(effect,"Draw"))gs_draw_sprite(source,0,W,H);
+        if(windFixture)gs_blend_state_pop();
         gs_matrix_pop();gs_projection_pop();gs_texrender_end(target);
         if(auto* tex=gs_texrender_get_texture(target)) {
             gs_stage_texture(surface,tex);
@@ -94,6 +106,7 @@ int main(int argc,char** argv) {
     bool partialAlpha=false;
     bool n64HiddenRGB=false;
     bool windHiddenRGB=false;
+    bool windOverlay=false;
     std::vector<std::pair<std::string,float>> presets;
     for(int i=5;i<argc;i++) {
         if(std::strcmp(argv[i],"partial-alpha")==0) {
@@ -102,6 +115,8 @@ int main(int argc,char** argv) {
             n64HiddenRGB=true;
         } else if(std::strcmp(argv[i],"wind-hidden-rgb")==0) {
             windHiddenRGB=true;
+        } else if(std::strcmp(argv[i],"wind-overlay")==0) {
+            windOverlay=true;
         } else {
             std::string arg=argv[i];
             size_t pos=arg.find('=');
@@ -141,7 +156,7 @@ int main(int argc,char** argv) {
                     data[i+3]=invisible?0:255;
                 }
             }
-            if(windHiddenRGB) {
+            if(windHiddenRGB&&!partialAlpha) {
                 // Transparent camera texels often contain nonzero hidden RGB.
                 // A premultiplied wind composite with zero wind opacity must
                 // not reveal those invisible source colors.
@@ -153,8 +168,8 @@ int main(int argc,char** argv) {
             auto* texture=gs_texture_create(W,H,GS_RGBA,1,&bytes,0);
             if(texture) {
                 float a=std::strtof(argv[3],nullptr),b=std::strtof(argv[4],nullptr);
-                auto first=render(effect,texture,argv[2],a,presets);
-                auto second=render(effect,texture,argv[2],b,presets);
+                auto first=render(effect,texture,argv[2],a,presets,windOverlay||windHiddenRGB);
+                auto second=render(effect,texture,argv[2],b,presets,windOverlay||windHiddenRGB);
                 if(first.size()==data.size()&&second.size()==data.size()) {
                     size_t changed=0,changedInput=0,alphaChanged=0;
                     uint64_t sum=0;
@@ -170,7 +185,21 @@ int main(int argc,char** argv) {
                         alphaChanged+=first[p+3]!=data[p+3]||second[p+3]!=data[p+3];
                     }
                     std::printf("GPU_READBACK_PASS=1 CONTROL=%s CHANGED=%zu CHANGED_FROM_INPUT=%zu ALPHA_CHANGED=%zu RGB_SUM=%llu\n",
-                        argv[2],changed,changedInput,alphaChanged,(unsigned long long)sum);
+                         argv[2],changed,changedInput,alphaChanged,(unsigned long long)sum);
+                    if(windOverlay) {
+                        auto coverage=[](const Frame &frame) {
+                            unsigned count=0, nonPremult=0;
+                            for(size_t i=0;i<frame.size();i+=4) {
+                                count+=(frame[i+3]>0);
+                                nonPremult+=(std::max({frame[i],frame[i+1],frame[i+2]})>frame[i+3]);
+                            }
+                            return std::pair{count,nonPremult};
+                        };
+                        auto [n0,bad0]=coverage(first);
+                        auto [n1,bad1]=coverage(second);
+                        std::printf("WIND_OVERLAY FIRST=%u SECOND=%u NON_PREMULT=%u EQUAL=%d\n",
+                                    n0,n1,bad0+bad1,int(first==second));
+                    }
                     if(std::strcmp(argv[2],"num_colors")==0 && !partialAlpha) {
                         // Count actual GPU-rendered palette colors; the alpha
                         // fixture intentionally includes input passthroughs.
@@ -194,6 +223,20 @@ int main(int argc,char** argv) {
                         std::printf("N64_PREMULT_GPU_PASS=%d TRANSLUCENT=%u INVISIBLE_COLOR_LEAKS=%u\n",
                                     premultValid,translucent,leaks);
                         valid=premultValid;
+                    } else if(windHiddenRGB&&partialAlpha) {
+                        // The template normally supplies straight RGBA. With
+                        // zero wind opacity expect one premultiplication, not two.
+                        size_t mismatches=0;
+                        for(size_t i=0;i<data.size();i+=4) {
+                            mismatches+=first[i+3]!=data[i+3]||second[i+3]!=data[i+3];
+                            for(int c=0;c<3;c++) {
+                                int expected=(int(data[i+c])*data[i+3]+127)/255;
+                                mismatches+=std::abs(int(first[i+c])-expected)>1||
+                                            std::abs(int(second[i+c])-expected)>1;
+                            }
+                        }
+                        valid=mismatches==0;
+                        std::printf("WIND_PARTIAL_BYPASS_PASS=%d MISMATCHES=%zu\n",valid,mismatches);
                     } else if(windHiddenRGB) {
                         unsigned nonzero=0;
                         for(size_t i=0;i<second.size();i++)nonzero+=second[i]!=0;

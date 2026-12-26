@@ -166,6 +166,9 @@ int main(int argc, char **argv) {
                         obs_properties_get(late_params, "Dual_Set") &&
                         obs_properties_get(late_params, "Tone_Split");
     controls = controls || late_controls;
+    bool upgrade_controls = late_params && obs_properties_get(late_params, "Average_Cell_Samples") &&
+                           obs_properties_get(late_params, "Carry_Cell_Color") &&
+                           obs_properties_get(late_params, "Smooth_Glyph_Edges");
     if (late_props) obs_properties_destroy(late_props);
     auto *state = obs_source_get_settings(filter);
     const char *error = obs_data_get_string(state, "last_error");
@@ -268,6 +271,27 @@ int main(int argc, char **argv) {
         delta(baseline, spaced, 3, 4) + delta(baseline, dual, 3, 4) +
         delta(baseline, checker, 3, 4);
 
+    // Hold the orbit at a fixed offset so each comparison isolates one option.
+    tuneInt("Motion_Mode", 3);
+    tuneFloat("Motion_Speed", 0.0);
+    tuneFloat("Glyph_Pixels", 13.0);
+    tuneFloat("Gap_Pixels", 4.0);
+    tuneInt("Ink_Mode", 0);
+    Frame crisp = settle();
+    tuneBool("Average_Cell_Samples", true);
+    Frame averaged = settle();
+    tuneBool("Carry_Cell_Color", true);
+    Frame carried = settle();
+    tuneBool("Smooth_Glyph_Edges", true);
+    Frame smoothed = settle();
+    size_t averageChanged = delta(crisp, averaged, 0, 3);
+    size_t carryChanged = delta(averaged, carried, 0, 3);
+    size_t smoothChanged = delta(carried, smoothed, 0, 3);
+    effectsAlphaChanges += delta(baseline, averaged, 3, 4) +
+        delta(baseline, carried, 3, 4) + delta(baseline, smoothed, 3, 4);
+    std::printf("UPGRADE_CONTROLS=%d AVERAGE_DIFF=%zu CARRY_DIFF=%zu SMOOTH_DIFF=%zu\n",
+                upgrade_controls, averageChanged, carryChanged, smoothChanged);
+
     // Spacing leaves cell-gutter pixels independent of glyph family.
     // x/y=0 lies in the outside gutter of a 12px glyph + 18px gap.
     size_t margin = 0;
@@ -282,7 +306,8 @@ int main(int argc, char **argv) {
         "ALPHA_CHANGES=%zu GUTTER_PIXELS_DIFFER=%zu\n",
         gapChanged, familyChanged, dualChanged, rowColChanged,
         checkerChanged, breezeChanged, effectsAlphaChanges, margin);
-    bool pass = compiled && controls && visible > 500 &&
+    bool pass = compiled && controls && upgrade_controls && visible > 500 &&
+                averageChanged > 100 && carryChanged > 100 && smoothChanged > 100 &&
                 bypass_diff < 100 && alpha_diff < 100 &&
                 gapChanged > 1000 && familyChanged > 200 &&
                 dualChanged > 200 && rowColChanged > 100 &&

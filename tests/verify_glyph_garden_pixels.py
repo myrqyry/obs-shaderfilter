@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Probe a standalone Glyph Garden .shader, including all nine motion modes.
+"""Probe a self-contained Glyph Garden filter, including all nine motion modes.
 
 The source is first copied to a bare Downloads-like directory; no includes
 are expanded. The actual-plugin acceptance test is a separate executable.
@@ -10,10 +10,11 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import sys
 import verify_stdlib as wrapped
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / "data/examples/myrqyry/glyph-garden.shader"
+SOURCE = ROOT / "data/myrqyry/glyph-garden.shader"
 REPORT = re.compile(r"GPU_READBACK_PASS=1 CONTROL=\S+ CHANGED=(\d+) CHANGED_FROM_INPUT=(\d+) ALPHA_CHANGED=(\d+) RGB_SUM=(\d+)")
 
 
@@ -26,11 +27,19 @@ def verify_masks(contents):
         assert len(bitmasks) == 5, (family, bitmasks)
         assert all(0 < b < (1 << 25) for b in bitmasks)
         assert len(set(bitmasks)) >= 4, (family, bitmasks)
+        coverage = [b.bit_count() for b in bitmasks]
+        assert coverage == sorted(coverage), (family, coverage)
+        drawings = re.findall(r"// ([.# /]+)\n\s*if \(tone", body)
+        assert len(drawings) == 5
+        for drawing, mask in zip(drawings, bitmasks):
+            pixels = [c for c in drawing if c in ".#"]
+            assert len(pixels) == 25
+            assert mask == sum(1 << i for i, c in enumerate(pixels) if c == "#")
     print("PASS GLYPH_FAMILIES=6 GLYPH_MASKS=30", flush=True)
 
 
-def main():
-    text = SOURCE.read_text()
+def main(source=SOURCE):
+    text = source.read_text()
     assert "#include" not in text, "Self-contained .shader cannot depend on repository"
     assert "float4 mainImage(VertData v_in):TARGET" in text
     verify_masks(text)
@@ -39,9 +48,9 @@ def main():
         folder = Path(location)
         detached = folder / "Downloads"
         detached.mkdir()
-        candidate = detached / SOURCE.name
-        shutil.copy2(SOURCE, candidate)
-        assert SOURCE.read_bytes() == candidate.read_bytes()
+        candidate = detached / source.name
+        shutil.copy2(source, candidate)
+        assert source.read_bytes() == candidate.read_bytes()
         effect = folder / "standalone.effect"
         effect.write_text("#define OPENGL 1\n" +
                           wrapped.template("begin") +
@@ -76,6 +85,14 @@ def main():
             ("Motion_Pixels", 0, 16, ["Animate=1", "Motion_Mode=4", "elapsed_time=4"], 100, False),
             ("Wave_Length", 2, 18, ["Animate=1", "Motion_Mode=4", "elapsed_time=4"], 100, False),
             ("Snap_Rate", 2, 16, ["Animate=1", "Motion_Mode=8", "elapsed_time=4.31"], 100, False),
+            ("Average_Cell_Samples", 0, 1, ["Animate=0", "Ink_Mode=0"], 100, False),
+            ("Carry_Cell_Color", 0, 1, ["Animate=1", "Motion_Mode=3", "elapsed_time=1"], 100, False),
+            ("Carry_Cell_Color", 0, 1, ["Animate=1", "Motion_Mode=1", "elapsed_time=120"], 100, False),
+            ("Smooth_Glyph_Edges", 0, 1, ["Animate=0", "Glyph_Pixels=13", "Gap_Pixels=4", "Random_Quarter_Turns=1"], 100, False),
+            # Rate=5 means a new pose at 0.20s even at speed 0.75.
+            ("elapsed_time", 0.19, 0.21, ["Animate=1", "Motion_Mode=8", "Motion_Speed=0.75", "Snap_Rate=5"], 100, False),
+            # Speed=2.5 changes the pose but cannot add a tick inside [0.2, 0.4).
+            ("elapsed_time", 0.21, 0.38, ["Animate=1", "Motion_Mode=8", "Motion_Speed=2.5", "Snap_Rate=5"], 0, False),
             ("elapsed_time", 0, 4, ["Animate=1", "Motion_Mode=1", "Motion_Pixels=20"], 100, False),
         ]
         for mode in range(1, 10):
@@ -99,6 +116,8 @@ def main():
                 )
                 changed, different, alpha, brightness = map(int, found.groups())
                 assert changed >= needed, (parameter, a, b, partial, changed)
+                if needed == 0:
+                    assert changed == 0, ("Unexpected change between snap ticks", changed)
                 assert brightness > 0
                 assert alpha == 0, (parameter, a, b, partial, alpha)
                 if identity:
@@ -110,4 +129,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main(Path(sys.argv[1]) if len(sys.argv) > 1 else SOURCE)

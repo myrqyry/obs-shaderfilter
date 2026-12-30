@@ -29,7 +29,7 @@ def verify_masks(contents):
         assert len(set(bitmasks)) >= 4, (family, bitmasks)
         coverage = [b.bit_count() for b in bitmasks]
         assert coverage == sorted(coverage), (family, coverage)
-        drawings = re.findall(r"// ([.# /]+)\n\s*if \(tone", body)
+        drawings = re.findall(r"// Glyph: ([.# /]+)\n\s*if \(tone", body)
         assert len(drawings) == 5
         for drawing, mask in zip(drawings, bitmasks):
             pixels = [c for c in drawing if c in ".#"]
